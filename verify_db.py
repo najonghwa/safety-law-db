@@ -60,12 +60,19 @@ def check_coverage(con):
 
     missing = [n for n in want if n not in have]
     empty = [n for n in want if n in have and not have[n]]
+    # 부칙도 법령마다 하나 이상은 있다(적어도 시행일). 0이면 부칙 화면 구조가 바뀌어 소리 없이 못 읽은 것 —
+    # 2026-12 고시 화면이 <a name="J…"> → <a id="J…">로 바뀌어 한 고시의 부칙이 11 → 0이 됐는데 [2]~[6]은 통과했다.
+    adds = dict(con.execute("SELECT l.name, count(a.article_id) FROM laws l LEFT JOIN articles a "
+                            "ON a.law_id = l.law_id AND a.jo_short = '부칙' GROUP BY l.name"))
+    no_add = [n for n in want if have.get(n) and not adds.get(n)]
     for n in missing:
         problem(f"DB에 없음: {n}  ← 수집 실패. collector.py 다시 실행")
     for n in empty:
         problem(f"조문 0개: {n}  ← 본문 파싱 실패. bundle/laws/ 원본 확인")
-    if not missing and not empty:
-        ok(f"수집 대상 {len(want)}건 전부 존재 (조문 0개인 법령 없음)")
+    for n in no_add:
+        problem(f"부칙 0개: {n}  ← 부칙 파싱 실패(화면 구조가 바뀌었을 수 있음). importer.py parse_addenda 확인")
+    if not missing and not empty and not no_add:
+        ok(f"수집 대상 {len(want)}건 전부 존재 (조문·부칙 0개인 법령 없음)")
 
     extra = [n for n in have if n not in want and not n.startswith("KOSHA")]
     if extra:

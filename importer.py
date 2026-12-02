@@ -107,7 +107,9 @@ def parse_law_html(raw):
 # 자는 ○년까지 …"가 곧 준비 기한인데, 예전 파서는 arDivArea 앞에서 끊어 한 줄도 담지 않았다.
 # 법령·고시 모두 같은 구조: 부칙마다 <a name="J…"> 앵커 → pty3 헤더(공포번호·날짜) →
 # pty3_dep1(조 시작, <span class="bl">제N조(제목)</span>) / pty3_dep2(이어지는 항).
-ADDENDUM_ANCHOR_RE = re.compile(r'<a name="J(\d+)"')
+# 2026-12 law.go.kr 개편 뒤 행정규칙(고시) 화면은 <a id="J…">로 바뀌었다 — name만 찾으면 고시 부칙이
+# 소리 없이 0개가 된다(화학사고예방관리계획서 작성 규정 11 → 0). 법령 화면은 아직 name.
+ADDENDUM_ANCHOR_RE = re.compile(r'<a (?:name|id)="J(\d+)"')
 SFON_RE = re.compile(r'<span class="sfon">\s*(.*?)\s*</span>', re.S)
 PTY3_RE = re.compile(r'<p class="pty3_dep(\d)"[^>]*>(.*?)</p>', re.S)
 BL_RE = re.compile(r'<span class="bl">\s*(제\d+조(?:의\d+)?)\s*(?:\((.*?)\))?\s*</span>\s*(.*)', re.S)

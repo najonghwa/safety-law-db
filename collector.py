@@ -14,6 +14,7 @@
 전체 강제 재수집: python collector.py --force
 """
 import sys, io, os, re, json, time, hashlib, urllib.request, urllib.parse
+from html import unescape
 from datetime import datetime, timezone, timedelta
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
@@ -41,13 +42,35 @@ def _name_variants(name):
     return [n for n in out if not (n in seen or seen.add(n))]
 
 
+def _hidden(html, el_id):
+    """숨은 입력칸 <input id="…" value="…"> 의 값. 없거나 비면 None."""
+    m = re.search(r'<input[^>]*\bid="' + re.escape(el_id) + r'"[^>]*>', html)
+    v = re.search(r'\bvalue="([^"]*)"', m.group(0)) if m else None
+    return v.group(1) if v and v.group(1) else None
+
+
+def _title_is(html, name):
+    """화면 제목 첫 칸(「화학물질관리법 > 법령 > 본문 | …」)이 찾는 이름과 같은가.
+    숨은 입력칸은 어느 화면에나 있을 수 있어서, 엉뚱한 화면의 번호를 받아 오지 않게 확인한다."""
+    m = re.search(r"<title>(.*?)</title>", html, re.S)
+    if not m:
+        return False
+    head = unescape(m.group(1)).split(">")[0]
+
+    def norm(s):
+        return re.sub(r"\s+", "", s).replace("·", "ㆍ")
+    return norm(head) == norm(name)
+
+
 def resolve_law_all(name):
     """법령명 → (현행 lsiSeq, efYd, [(lsiSeq, efYd), …] 시행예정 판).
 
-    현행은 친화 URL의 iframe src에서 뽑는다. 시행예정 판은 같은 페이지에 적힌 (lsiSeq, efYd)
+    현행은 친화 URL의 iframe src에서 뽑는다. 2026-12 law.go.kr 개편 뒤로는 친화 URL이 iframe
+    없이 본문 화면을 바로 주고, 번호는 숨은 입력칸(frm_lsiSeq·frm_efYd)에 있다 — 그때는 화면
+    제목이 법령명과 같은지 확인한 뒤 그 값을 쓴다. 시행예정 판은 같은 페이지에 적힌 (lsiSeq, efYd)
     쌍 가운데 시행일이 오늘 이후인 것으로 잡는다. 페이지에 안 적혀 있으면(연혁 목록은 JS로
-    따로 불러온다) 여기서는 못 본다 — 이 한계는 README에 적어 두었다. 조문 단위 시행예정
-    (현행 본문 안의 class="babl")은 importer가 표시한다.
+    따로 불러온다) 여기서는 못 본다 — 개편 뒤 화면에는 현행 번호 하나뿐이라 지금은 늘 못 본다.
+    조문 단위 시행예정(현행 본문 안의 class="babl")은 importer가 표시한다.
     """
     today = datetime.now(KST).strftime("%Y%m%d")
     for candidate in _name_variants(name):
@@ -59,10 +82,15 @@ def resolve_law_all(name):
             continue
         m = re.search(r"lsInfoP\.do\?lsiSeq=(\d+)[^\"']*?efYd=(\d*)", html)
         if m:
-            pairs = set(re.findall(r"lsiSeq=(\d+)[^\"'<>]{0,80}?efYd=(\d{8})", html))
-            futures = sorted({(s, e) for s, e in pairs if e > today and s != m.group(1)},
-                             key=lambda x: x[1])
-            return m.group(1), m.group(2), futures
+            cur_seq, cur_ef = m.group(1), m.group(2)
+        else:
+            cur_seq, cur_ef = _hidden(html, "frm_lsiSeq"), _hidden(html, "frm_efYd") or ""
+            if not (cur_seq and cur_seq.isdigit() and _title_is(html, candidate)):
+                continue
+        pairs = set(re.findall(r"lsiSeq=(\d+)[^\"'<>]{0,80}?efYd=(\d{8})", html))
+        futures = sorted({(s, e) for s, e in pairs if e > today and s != cur_seq},
+                         key=lambda x: x[1])
+        return cur_seq, cur_ef, futures
     return None, None, []
 
 
@@ -84,6 +112,10 @@ def resolve_admrul(name):
         m = re.search(r"admRul(?:Ls)?InfoP\.do\?[^\"']*?admRulSeq=(\d+)", html)
         if m:
             return m.group(1)
+        # 2026-12 개편 뒤: 번호가 숨은 입력칸(admRulSeq)에 있다 — 법령과 같은 확인을 거친다
+        seq = _hidden(html, "admRulSeq") or _hidden(html, "frm_admRulSeq")
+        if seq and seq.isdigit() and _title_is(html, candidate):
+            return seq
     return None
 
 
