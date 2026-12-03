@@ -56,9 +56,16 @@ def db_info():
         return {}
 
 
+# 결과마다 함께 내보내는 수록 범위 — 빠진 것을 "법이 없다"로 읽지 않게(2026-12-03)
+SCOPE = ("DB에 없다 ≠ 법에 없다 — 이 DB는 수록 법령(laws 명령으로 목록)과 고시 일부·물질 목록·KOSHA 지침만 담는다. "
+         "다른 법(악취방지법·하수도법·화학무기법·원자력안전법 등), 고시 대부분, 세부 기술기준(소방 화재안전기술기준·가스 KGS 코드·"
+         "전기설비규정·공정시험기준), 시행 전 개정, 조례·해석례·판례는 없다. 결과가 없거나 엉뚱하면 '확인 안 됨'으로만 적고 "
+         "'규정 없음·의무 없음·대상 아님'으로 결론 내지 말 것.")
+
+
 def out(obj):
     if isinstance(obj, dict):
-        obj = {**obj, **db_info()}
+        obj = {**obj, **db_info(), "db_범위": SCOPE}
     print(json.dumps(obj, ensure_ascii=False, indent=1))
 
 
