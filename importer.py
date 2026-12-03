@@ -286,14 +286,32 @@ def pdf_text(path):
         return ""
 
 
+def _hwp_ctrl_pair(cid):
+    """HWP 제어 ID(4글자, 예: 'tbl ')가 UTF-16LE 두 글자로 잘못 읽힌 모양. 'cold' → '汤捯'."""
+    b = cid.encode("ascii")
+    return ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]).to_bytes(4, "little").decode("utf-16-le")
+
+
+# 한글 파일 읽기 라이브러리(gethwp)가 확장 제어 문자(표·단·머리말·각주·번호·그림·수식 등)를 건너뛰지 못해
+# 제어 ID가 한자 두 글자로 본문에 섞인다(2026-12 조사: 고시 별표·서식 85종 1,822곳, 汤捯=cold·氠瑢=tbl 등).
+# 진짜 한자(塗裝·耐蝕性 …)를 건드리지 않도록 '정해진 ID의 정확한 두 글자'만 지운다 — 글자 범위로 지우면 안 됨.
+HWP_CTRL_IDS = ("secd", "cold", "head", "foot", "fn  ", "en  ", "atno", "nwno", "pghd", "pgct", "pgnp",
+                "idxm", "bokm", "tcps", "tdut", "tcmt", "tbl ", "gso ", "eqed", "form",
+                "%unk", "%dte", "%ddt", "%pat", "%bmk", "%mmg", "%xrf", "%fmu", "%clk", "%smr", "%usr",
+                "%hlk", "%sig", "%spl", "%cpr", "%toc")
+HWP_CTRL_RE = re.compile("|".join(re.escape(_hwp_ctrl_pair(c)) for c in HWP_CTRL_IDS))
+
+
 def clean_text(t):
     """SQLite 저장 전 정리.
 
     HWP 파싱 결과에는 NULL(\\x00)과 제어문자가 섞여 있는데, NULL이 들어가면
     SQLite가 그 지점에서 문자열을 잘라버린다(별표 본문이 통째로 사라지는 원인).
+    한글 제어 ID가 한자 두 글자로 섞인 잡음(HWP_CTRL_RE)도 여기서 지운다.
     """
     if not t:
         return ""
+    t = HWP_CTRL_RE.sub(" ", t)
     t = t.replace("\x00", " ")
     t = re.sub(r"[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", t)
     t = re.sub(r"[ \t]{2,}", " ", t)
