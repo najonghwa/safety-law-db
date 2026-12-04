@@ -22,7 +22,7 @@ SYN = os.path.join(BASE, "synonyms.json")
 API = os.environ.get("SHE_LAW_API", "").rstrip("/")
 PROTOCOL = "2024-11-05"
 # 1.2 (2026-12-03) 관련도 순 정렬·법률 몫·수록 범위 안내 — /health 에 보여 서버가 새 코드로 켜졌는지 확인한다
-VERSION = "1.2"
+VERSION = "1.3"
 
 
 def log(*a):
@@ -34,12 +34,16 @@ _STOP = {"무엇", "무엇이", "무엇인가", "어떤", "어떻게", "어디",
          "필요한가", "필요한지", "필요합니까", "필요해", "필요한", "하나요", "인가요",
          "받으려면", "하려면", "하려는데", "있나요", "있는지", "되나요", "될까요",
          "알려줘", "알려주세요", "궁금합니다", "궁금해", "해야", "하는지", "대해",
-         "관련", "경우", "때는", "때에", "그리고", "또는", "우리", "저희", "회사"}
+         "관련", "경우", "때는", "때에", "그리고", "또는", "우리", "저희", "회사",
+         # 부탁·동작 말 — 조문을 가리키지 않는데 드물어서 무게만 크게 받는다('정리해줘'·'만들려면'이 검색 16번을 헛돌렸다)
+         "정리", "설명", "만들", "들여", "새로", "알려", "보여", "필요", "법적", "뭐가", "뭘", "무슨", "어느", "얼마",
+         "한다", "항목별", "단계별", "체계적", "구체적", "갖춰야", "갖추어야", "지켜야"}
 _JOSA = re.compile(r"(에서는|에서도|에서의|으로는|으로도|으로의|에게는|에게도|까지는|까지도|부터는|부터도|"
                    r"에는|에도|에의|로는|로도|와는|과는|이란|란|"
-                   r"을|를|이|가|은|는|의|에|에서|으로|로|와|과|도|만|까지|부터|에게|께|"
+                   r"을|를|이|가|은|는|의|에|에서|으로|로|와|과|도|만|까지|부터|에게|께|씩|"
                    r"이나|나|라도|든지|처럼|보다|마다|조차|밖에)$")
-_ENDING = re.compile(r"(하려면|하려는|하려고|해야|하는|한|할|합니다|해도|하고|하면|"
+_ENDING = re.compile(r"(하려면|하려는|하려고|으려면|려면|해야|하는지|하는데|하는|한|할|합니다|해도|하고|하면|"
+                     r"해줘|해주세요|주세요|줘|"
                      r"되는|된|될|시|시에|중인|중|나요|가요|까요|습니까|입니까|인가요|인지|한지|할지)$")
 TIMING_Q = re.compile("경과조치|시행일|언제부터|언제까지|기한|개정 전|개정전|유예|종전|계속 유효|소급|적용례")
 FORM_Q = re.compile("서식|신청서|양식|별지|제출서류|첨부서류|작성해야")
@@ -63,12 +67,30 @@ def synonyms():
     return _syn
 
 
+# '가'·'이'로 끝나는 명사 — 조사로 잘못 떼면 '허가' → '허'(버려짐), '영업허가' → '영업허'가 된다
+_NOUN_END = ("허가", "평가", "추가", "증가", "국가", "단가", "원가", "대가", "전문가", "높이", "길이", "깊이", "넓이", "차이")
+
+
+def _stem(w):
+    """끝말 떼기 — 어미 → 조사 → 어미. 어미를 먼저 떼야 '사용하는'이 '사용'이 된다(조사부터 떼면 '사용하').
+    조사는 한 번만 — 두 번 떼면 '인허가와' → '인허가' → '인허'처럼 낱말 끝 글자까지 떨어진다.
+    한 글자가 남으면 keywords()가 버린다('쓰려면' → '쓰', '하는' → '')."""
+    w = _ENDING.sub("", w)
+    if not w.endswith(_NOUN_END):
+        w = _JOSA.sub("", w)
+    return _ENDING.sub("", w)
+
+
 def keywords(q):
+    # 법 이름('화관법상'·'중대재해처벌법은')은 조문 본문에 거의 안 나와 검색만 헛돈다 — 낱말에서 빼고 named_groups()로 쓴다
+    laws = [_norm(w) for w in law_words(q)]
     out = []
     for w in re.split(r"[^\w가-힣]+", q):
         if not w or w in _STOP:
             continue
-        base = _ENDING.sub("", _JOSA.sub("", w))
+        if any(_norm(w).startswith(n) for n in laws):
+            continue
+        base = _stem(w)
         if len(base) < 2 or base in _STOP or base.isdigit():
             continue
         if base not in out:
@@ -162,16 +184,80 @@ def in_db_law(word):
     return bool(tgt) and any(tgt in x for x in names)
 
 
-def laws_not_in_db(question):
-    """질문에 나온 법 이름 중 이 DB에 없는 것(예: '화학무기법상' → 화학무기법)."""
+def law_words(question):
+    """질문에 나온 법 이름(…법·…법률, 예: '화관법상' → 화관법). DB에 있든 없든.
+    띄어 쓴 정식 이름은 앞 낱말까지 붙여 본다 — '고압가스 안전관리법상'을 '안전관리법'으로만 읽어
+    'DB에 없는 법'이라고 잘못 경고했었다(2026-12-04)."""
+    q = question or ""
+    names = None
     out = []
-    for m in _LAWWORD.finditer(question or ""):
+    for m in _LAWWORD.finditer(q):
         w = m.group(1)
         n = _norm(w)
-        if len(n) < 2 or n in _NOT_LAW or n.endswith("방법") or in_db_law(w):
+        if len(n) < 2 or n in _NOT_LAW or n.endswith("방법"):
             continue
+        if m.start(1) > 0 and q[m.start(1) - 1] == " ":
+            if names is None:
+                names = _db_law_names() or set()
+            before = q[:m.start(1)].split()[-5:]
+            for k in range(len(before), 0, -1):
+                cand = " ".join(before[-k:] + [w])
+                if _norm(cand) in names:
+                    w = cand
+                    break
         if w not in out:
             out.append(w)
+    return out
+
+
+def laws_not_in_db(question):
+    """질문에 나온 법 이름 중 이 DB에 없는 것(예: '화학무기법상' → 화학무기법)."""
+    return [w for w in law_words(question) if not in_db_law(w)]
+
+
+def _law_groups():
+    """법령 이름 → 법령군(grp). 법령군 = 그 법의 법률·시행령·시행규칙과 딸린 고시(화관법군에는 규정수량·영업허가 고시도 든다)."""
+    c = _fresh()
+    if "grp_of" not in c:
+        try:
+            if API:
+                rows = [(l["name"], g.get("group", "")) for g in _get_json("/api/laws") for l in g.get("laws", [])]
+            else:
+                con = db()
+                rows = con.execute("SELECT name, grp FROM laws WHERE kind!='kosha'").fetchall()
+                con.close()
+        except Exception:
+            rows = []
+        c["grp_of"] = {name: grp for name, grp in rows if grp}
+    return c["grp_of"]
+
+
+def named_groups(question):
+    """질문이 이름으로 가리킨, DB에 있는 법의 법령군. '화관법상 어떤 인허가' → {'화학물질관리법'}.
+
+    2026-12-04 시험: '불화수소 1톤 시설을 새로 만들려면 화관법상 어떤 인허가와 기준이 필요한지' 에 받은 10건에
+    화관법 조문이 한 건도 없었다(불화수소가 든 대기환경보전법·노출기준 별표가 차지) — 법 이름은 본문에 안 나와 검색에 안 걸린다."""
+    grp_of = _law_groups()
+    if not grp_of:
+        return set()
+    keys = {}
+    for name, grp in grp_of.items():
+        keys[_norm(name)] = grp
+        keys[_norm(re.sub(r"\s*(시행령|시행규칙)$", "", name))] = grp
+        for g in re.split(r"[()]", grp):
+            if g.strip():
+                keys[_norm(g)] = grp
+    out = set()
+    for w in law_words(question):
+        n = _norm(w)
+        if n in keys:
+            out.add(keys[n])
+            continue
+        tgt = LAW_ALIASES.get(n)
+        if tgt:
+            out |= {g for k, g in keys.items() if tgt in k}
+    nq = _norm(question)
+    out |= {g for k, g in keys.items() if len(k) >= 6 and k in nq}   # 띄어 쓴 정식 이름('화학물질의 등록 및 평가 등에 관한 법률')
     return out
 
 
@@ -226,8 +312,10 @@ def deep_link(r):
     return base + "/" + urllib.parse.quote(jo)
 
 
-def search(q, tier="", limit=30):
-    """검색어 하나 → 결과 목록(dict). 동의어 변형을 합친다."""
+def search(q, tier="", limit=30, grps=None):
+    """검색어 하나 → 결과 목록(dict). 동의어 변형을 합친다. grps 를 주면 그 법령군 안에서만(로컬 DB일 때)."""
+    if grps and API:
+        return []
     variants = [q]
     for term, subs in synonyms().items():
         if term in q:
@@ -237,7 +325,7 @@ def search(q, tier="", limit=30):
                     variants.append(v)
     seen, out = set(), []
     for v in variants[:6]:
-        rows = _get_json("/api/search", q=v, tier=tier).get("results", []) if API else _search_local(v, tier, limit)
+        rows = _get_json("/api/search", q=v, tier=tier).get("results", []) if API else _search_local(v, tier, limit, grps)
         for r in rows:
             if r["article_id"] not in seen:
                 seen.add(r["article_id"])
@@ -245,12 +333,15 @@ def search(q, tier="", limit=30):
     return out[:limit]
 
 
-def _search_local(q, tier, limit):
+def _search_local(q, tier, limit, grps=None):
     con = db()
     terms = [t for t in re.split(r"\s+", q) if t]
     fts_terms = [t for t in terms if len(t) >= 3]
     short = [t for t in terms if 0 < len(t) < 3]
     tier_sql = " AND l.tier=?" if tier else ""
+    grps = sorted(grps or [])
+    if grps:
+        tier_sql += f" AND l.grp IN ({','.join('?' * len(grps))})"
     rows = []
     if fts_terms:
         match = " AND ".join('"' + t.replace('"', "") + '"' for t in fts_terms)
@@ -264,7 +355,7 @@ def _search_local(q, tier, limit):
                " ORDER BY bm25(articles_fts, 8.0, 4.0, 1.0)"
                " + (CASE WHEN a.jo_short='부칙' THEN 4.0 WHEN a.chapter='서식' THEN 6.0 ELSE 0.0 END)"
                " + (CASE WHEN l.kind='kosha' THEN 2.5 ELSE 0 END) LIMIT ?")
-        params = [match] + [f"%{t}%" for t in short] + ([tier] if tier else []) + [limit]
+        params = [match] + [f"%{t}%" for t in short] + ([tier] if tier else []) + grps + [limit]
         try:
             rows = [dict(r) for r in con.execute(sql, params).fetchall()]
         except sqlite3.OperationalError:
@@ -274,7 +365,7 @@ def _search_local(q, tier, limit):
                " l.name law_name, l.tier, l.kind, substr(a.content, 1, 160) snip"
                " FROM articles a JOIN laws l ON l.law_id=a.law_id"
                " WHERE a.content LIKE ?" + tier_sql + " LIMIT ?")
-        rows = [dict(r) for r in con.execute(sql, [f"%{q}%"] + ([tier] if tier else []) + [limit]).fetchall()]
+        rows = [dict(r) for r in con.execute(sql, [f"%{q}%"] + ([tier] if tier else []) + grps + [limit]).fetchall()]
     con.close()
     return rows
 
@@ -452,15 +543,28 @@ def _contents(ids):
     return {r[0]: r[1] for r in rows}
 
 
-def relevance(question, kws, rows):
+QTY_RE = re.compile(r"^\d")   # '1톤'·'500kg'·'50명'·'2025년' — 질문 속 양·연도
+# 제재 조항(벌칙·과태료·허가 취소·준수명령 …)은 다른 조의 의무를 줄줄이 다시 적어 질문 낱말을 거의 다 담는다 →
+# 의무의 근거인 조문(허가는 제6조)을 밀어냈다(2026-12-04 'TMA 보관 허가·안전관리자' → 제12조 허가 취소가 위로).
+# 질문이 제재를 묻지 않으면 절반만 친다.
+SANCTION_HEAD = re.compile(r"벌칙|과태료|양벌|과징금|취소|정지|준수명령|청문|권한의 위임|수수료")
+SANCTION_Q = re.compile(r"벌칙|과태료|처벌|벌금|징역|과징금|취소|정지|위반|명령|청문|수수료|위임")
+
+
+def relevance(question, kws, rows, named=None, sub_terms=()):
     """후보마다 질문 낱말을 얼마나 담았나 — 드문 낱말일수록 무겁고(log N/df), 제목·조 이름에 있으면 한 번 더 센다.
 
     예전엔 '법률 → 시행령 → 별표' 순서(rank)로 먼저 줄 세워서, '기준'처럼 흔한 낱말 하나로 잡힌 법률 조문이
     질문과 딱 맞는 별표를 밀어냈다(2026-12-03 시험: '제4류 위험물 지정수량'의 시행령 별표1이 41개 중 31위,
-    별표·고시에 답이 있는 기술기준 질문 15개 중 11개가 빗나감 → DB에 있는데도 클로드는 '없다'로 읽게 된다)."""
+    별표·고시에 답이 있는 기술기준 질문 15개 중 11개가 빗나감 → DB에 있는데도 클로드는 '없다'로 읽게 된다).
+
+    2026-12-04: 양('1톤')은 드물어서 가장 무겁게 쳐져 '1톤'이 든 정의 조문·KOSHA 지침을 끌어올렸다 → 흔한 낱말 하나 무게까지.
+    물질 이름(sub_terms)은 그 물질이 든 표만 끌어올리는데, 어느 목록에 들었는지는 '물질 등재 현황'이 이미 보여 준다 →
+    0.3배로 낮춰 영업허가·취급시설 같은 의무 조문이 밀리지 않게."""
     syn = synonyms()
     terms = list(kws) + (["경과조치"] if TIMING_Q.search(question) else [])
     groups = []
+    top_w = 1.0
     for k in dict.fromkeys(terms):
         alts = [k] + [s for s in syn.get(k, []) if s != k]
         if API:
@@ -469,9 +573,18 @@ def relevance(question, kws, rows):
         top = max(_df(a) for a in alts)
         # 검색 색인에 0건이어도 버리지 않는다 — '유해위험물질'은 원문 '유해ㆍ위험물질'(가운뎃점)이라 색인엔 없지만
         # 띄어쓰기·가운뎃점을 뺀 대조로는 맞는다(가장 드문 낱말 무게). 활용형('버리려면')은 어차피 아무 데도 안 맞는다.
-        w = math.log((_fresh().get("ndoc", 20000) + 1) / (top + 1))
-        groups.append(([_norm(a) for a in alts], max(w, 0.1)))
+        w = max(math.log((_fresh().get("ndoc", 20000) + 1) / (top + 1)), 0.1)
+        top_w = max(top_w, w)
+        if QTY_RE.match(k):
+            w = min(w, 1.0)
+        elif k in sub_terms:
+            w *= 0.3
+        groups.append(([_norm(a) for a in alts], w))
     texts = _contents([r["article_id"] for r in rows])
+    # 질문이 이름으로 가리킨 법의 조문은 가장 드문 낱말 하나만큼 더 친다 — '화관법상 인허가'에 불화수소가 든 다른 법 별표보다 앞에
+    bonus = top_w if named else 0
+    grp_of = _law_groups() if named else {}
+    sanction_ok = bool(SANCTION_Q.search(question))
     rel = {}
     for r in rows:
         body = _norm(texts.get(r["article_id"]) or r.get("snip") or "")
@@ -482,6 +595,10 @@ def relevance(question, kws, rows):
                 s += w
             if any(a in head for a in alts):
                 s += w
+        if s > 0 and grp_of.get(r.get("law_name", "")) in named:
+            s += bonus
+        if sanction_ok is False and SANCTION_HEAD.search((r.get("jo_label") or "") + " " + (r.get("title") or "")):
+            s *= 0.5
         rel[r["article_id"]] = s
     return rel
 
@@ -515,13 +632,38 @@ def gather(question, max_articles=10):
             buckets.append(rows)
             for r in rows:
                 uniq.setdefault(r["article_id"], r)
+    # 물질 등재 현황 (CAS 또는 물질명) — 조문 순위에서 물질 이름 무게를 낮추려고 먼저 찾는다(relevance 설명)
+    subs, sub_terms = [], set(CAS_RE.findall(question))
+    for cas in sub_terms:
+        subs += substance_rows(cas)
+    if not subs:
+        for k in kws:
+            if len(k) >= 3 and not k.endswith(("법", "허가", "신고", "시설", "기준")):
+                rows = substance_rows(k)
+                if rows:
+                    subs += rows
+                    sub_terms.add(k)
+                    break
+    subs = subs[:12]
+    # 질문이 법 이름을 댔으면 그 법령군 안에서 낱말마다 한 번 더 찾는다 — 전체 검색에선 물질 이름이 든 다른 법 별표가
+    # 후보를 다 채워, '인허가'(→ 허가·신고·등록)·'시설'로 잡혀야 할 그 법의 영업허가·취급시설 조문이 후보에 못 들었다.
+    # 낱말은 다 돈다 — 앞 8개만 돌면 '반도체 공정에 쓸 … 공장 창고에'처럼 상황 낱말이 앞을 채운 질문에서
+    # 뒤에 온 '허가'·'안전관리자'가 빠져 그 법의 법률 조문이 후보에 하나도 못 들었다(2026-12-04).
+    named = named_groups(question)
+    if named:
+        for k in kws[:16]:
+            rows = search(k, limit=20, grps=named)
+            if rows:
+                buckets.append(rows)
+                for r in rows:
+                    uniq.setdefault(r["article_id"], r)
     score = {}
     for b in buckets:                       # RRF — 여러 검색어에 함께 잡힌 조문이 위로
         for i, r in enumerate(b):
             score[r["article_id"]] = score.get(r["article_id"], 0) + 1.0 / (60 + i + 1)
     ordered = sorted((uniq[a] for a in score), key=lambda r: (-score[r["article_id"]]))
     # 관련도(질문 낱말을 얼마나 담았나)가 먼저, 법률·시행령·별표·부칙 순서(rank)는 비슷할 때만 — relevance() 설명 참조.
-    rel = relevance(question, kws, ordered)
+    rel = relevance(question, kws, ordered, named, sub_terms)
 
     def last_group(r):
         """맨 뒤로 보낼 것 — '다른 법령의 개정' 부칙(거의 늘 엉뚱한 근거)과 KOSHA 지침(법적 근거가 아님)."""
@@ -554,8 +696,13 @@ def gather(question, max_articles=10):
                 break
         return out
 
-    must = best(lambda r: r.get("tier") == "법률"
-                and not r.get("jo_label", "").startswith(("부칙", "별표", "서식", "별지")), 3)
+    def law_body(r):
+        return r.get("tier") == "법률" and not r.get("jo_label", "").startswith(("부칙", "별표", "서식", "별지"))
+
+    # 법 이름을 댄 질문이면 그 법의 법률 조문으로 — 다른 법 법률 조문이 몫을 차지하지 않게
+    must = best(lambda r: law_body(r) and _law_groups().get(r.get("law_name", "")) in named, 3) if named else []
+    if not must:
+        must = best(law_body, 3)
     if TIMING_Q.search(question):
         must += [r for r in best(lambda r: r.get("jo_label", "").startswith("부칙"), 3) if r not in must]
     pos = {r["article_id"]: i for i, r in enumerate(ordered)}
@@ -588,19 +735,6 @@ def gather(question, max_articles=10):
         if len(picked) >= max_articles:
             break
     ordered = sorted(picked, key=lambda r: pos[r["article_id"]])   # 보여 주는 순서는 관련도 순
-
-    # 물질 등재 현황 (CAS 또는 물질명)
-    subs = []
-    for cas in CAS_RE.findall(question):
-        subs += substance_rows(cas)
-    if not subs:
-        for k in kws:
-            if len(k) >= 3 and not k.endswith(("법", "허가", "신고", "시설", "기준")):
-                rows = substance_rows(k)
-                if rows:
-                    subs += rows
-                    break
-    subs = subs[:12]
 
     stamp, warn = db_date()
     lines = [f"[안전법규 DB 근거 — 기준일 {stamp}]{warn}",
